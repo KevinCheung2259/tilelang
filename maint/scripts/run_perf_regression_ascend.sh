@@ -15,7 +15,7 @@
 #   SKIP_BUILD      - Set to 1 to skip the ninja rebuild between checkouts
 #   NINJA_JOBS      - Parallelism for ninja (default: 64)
 
-set -e
+set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd -P)"
@@ -133,11 +133,17 @@ build() {
 
 # Run the Ascend regression suite and capture its {name: latency} JSON marker.
 run_driver() {
-    local out_json="$1"
-    PYTHONPATH="${REPO_ROOT}:${REPO_ROOT}/examples/ascend:$PYTHONPATH" \
-        ASCEND_NPU_ARCH=dav-3510 TILELANG_DISABLE_CACHE=1 TL_PERF_REGRESSION_FORMAT=json \
-        python "${REPO_ROOT}/${DRIVER_PATH}" \
-        | tee /dev/stderr | grep "^${MARKER}" | tail -1 | sed "s/^${MARKER}//" > "${out_json}"
+    local out_json="$1" driver_status=0
+    (
+        PYTHONPATH="${REPO_ROOT}:${REPO_ROOT}/examples/ascend:$PYTHONPATH" \
+            ASCEND_NPU_ARCH=dav-3510 TILELANG_DISABLE_CACHE=1 TL_PERF_REGRESSION_FORMAT=json \
+            python "${REPO_ROOT}/${DRIVER_PATH}" || driver_status=$?
+        # The driver still emits {} on exit 2. The other ref may have results.
+        if [[ "${driver_status}" == 2 ]]; then
+            exit 0
+        fi
+        exit "${driver_status}"
+    ) | tee /dev/stderr | grep "^${MARKER}{" | tail -1 | sed "s/^${MARKER}//" > "${out_json}"
 }
 
 # ---- Baseline ----
@@ -172,6 +178,9 @@ import json, os
 
 old = json.load(open(os.environ["OLD_JSON"]))
 new = json.load(open(os.environ["NEW_JSON"]))
+
+if not old and not new:
+    raise SystemExit("No Ascend performance measurements were collected on either ref.")
 
 
 def fmt(v):

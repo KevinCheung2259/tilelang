@@ -46,6 +46,8 @@ _ENV_TIMEOUT = "TL_PERF_REGRESSION_TIMEOUT"  # parent: per-entry timeout (second
 _DEFAULT_ENTRY_TIMEOUT = 900.0
 _WORKER_SHUTDOWN_TIMEOUT = 60.0
 _WORKER_TERMINATE_TIMEOUT = 10.0
+# The two-ref wrapper can still use the other ref's results on this exit status.
+_NO_MEASUREMENTS_EXIT_CODE = 2
 
 # (entry name, example path[:function], function kwargs).
 # The default function is run_regression_perf; paths are relative to _EXAMPLES_DIR.
@@ -377,6 +379,9 @@ def _run_parent() -> int:
     # The single mapping marker consumed by run_perf_regression_ascend.sh.
     result_map = {str(item["name"]): float(item["latency"]) for item in merged}
     print(_MARKER + json.dumps(result_map, separators=(",", ":")), flush=True)
+    if not result_map:
+        print("No Ascend performance measurements were collected.", file=sys.stderr)
+        return _NO_MEASUREMENTS_EXIT_CODE
     return 0
 
 
