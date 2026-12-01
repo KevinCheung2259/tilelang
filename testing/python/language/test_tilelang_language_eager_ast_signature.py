@@ -1,4 +1,5 @@
 from tilelang.language.eager.ast import BaseBuilder, mutate
+import tilelang
 import tilelang.language as T
 from tilelang import tvm
 from contextlib import nullcontext
@@ -82,6 +83,87 @@ def test_macro_rebinds_captured_buffers():
     for store, parameter, value in zip(stores, kernel.params, (3, 7)):
         assert store.buffer.same_as(kernel.buffer_map[parameter])
         assert int(store.value) == value
+
+
+def test_macro_binds_dynamic_shape_from_keyword_only_tensor():
+    def make_copy():
+        macro_rows = T.dynamic("macro_rows")
+
+        @T.macro
+        def copy(source, *, destination: T.Tensor((macro_rows, 32), T.float32)):
+            with T.Kernel(macro_rows, threads=32) as row:
+                for col in T.Parallel(32):
+                    destination[row, col] = source[row, col]
+
+        return copy
+
+    copy_rows = make_copy()
+    input_rows = T.dynamic("input_rows")
+
+    @T.prim_func
+    def kernel(source: T.Tensor((input_rows, 32), T.float32), destination: T.Tensor((input_rows, 32), T.float32)):
+        copy_rows(source, destination=destination)
+
+    block_extents = []
+
+    def collect_block_extent(node):
+        if isinstance(node, tvm.tirx.For) and node.thread_binding is not None and node.thread_binding.thread_tag == "blockIdx.x":
+            block_extents.append(node.extent)
+
+    tvm.tirx.stmt_functor.post_order_visit(kernel.body, collect_block_extent)
+    [block_extent] = block_extents
+    assert block_extent.same_as(kernel.buffer_map[kernel.params[1]].shape[0])
+
+    # This exercises MakePackedAPI without compiling or launching the device kernel.
+    target = tvm.target.Target({"kind": "cuda", "arch": "sm_80"})
+    with target:
+        artifact = tilelang.lower(kernel, target=target)
+    assert artifact.kernel_source
+
+
+def test_macro_dynamic_shape_bindings_are_local_to_each_call():
+    extent = T.dynamic("extent")
+
+    @T.macro
+    def read_extent():
+        return extent
+
+    @T.macro
+    def extent_of(buffer: T.Tensor((extent,), T.int32)):
+        return extent
+
+    @T.macro
+    def store_extents(small: T.Tensor((extent,), T.int32), large, out):
+        out[0] = read_extent()
+        out[1] = extent_of(large)
+        out[2] = extent
+
+    @T.prim_func
+    def kernel(small: T.Tensor((3,), T.int32), large: T.Tensor((7,), T.int32), out: T.Tensor((4,), T.int32)):
+        with T.Kernel(1, threads=1):
+            store_extents(small, large, out)
+            out[3] = extent_of(small)
+
+    stores = []
+    tvm.tirx.stmt_functor.post_order_visit(
+        kernel.body, lambda node: stores.append(node) if isinstance(node, tvm.tirx.BufferStore) else None
+    )
+    assert [int(store.value) for store in stores] == [3, 7, 3, 3]
+
+
+def test_macro_rejects_conflicting_dynamic_shape_bindings():
+    extent = T.dynamic("extent")
+
+    @T.macro
+    def dimension(left: T.Tensor((extent,), T.int32), right: T.Tensor((extent,), T.int32)):
+        return extent
+
+    with pytest.raises(ValueError, match="Macro dimension 'extent' has conflicting extents"):
+
+        @T.prim_func
+        def kernel(left: T.Tensor((3,), T.int32), right: T.Tensor((7,), T.int32), out: T.Tensor((1,), T.int32)):
+            with T.Kernel(1, threads=1):
+                out[0] = dimension(left, right)
 
 
 def test_macro_does_not_retain_closure():

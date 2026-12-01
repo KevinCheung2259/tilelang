@@ -245,6 +245,7 @@ class Builder(BaseBuilder):
         self.ir_builder = IRBuilder()
         self.name_inside_frame: dict[str, AnyFrame] = {}
         self.macro_arg_annot = {}
+        self.macro_shape_bindings: list[dict[Var, PrimExpr]] = []
         self.out_idx = []
         self.out_tensor_cnt = 0
         self.constexpr_var = set()
@@ -309,10 +310,14 @@ class Builder(BaseBuilder):
         #    d = c # d = c should lay inside frame of `let y = x + 1`
         self.macro_fileline_stack.append((self.current_file, self.current_line, self.current_macro_name))
         self.frames.append(MacroFrame())
-        yield
-        self.frames[pos] = ExitedMacroFrame()
-        self.macro_fileline_stack.pop()
-        self.name_inside_frame, self.macro_arg_annot = save
+        self.macro_shape_bindings.append({})
+        try:
+            yield
+        finally:
+            self.frames[pos] = ExitedMacroFrame()
+            self.macro_shape_bindings.pop()
+            self.macro_fileline_stack.pop()
+            self.name_inside_frame, self.macro_arg_annot = save
 
     def get(self) -> PrimFunc:
         if self._spans_enabled:
@@ -912,7 +917,26 @@ class Builder(BaseBuilder):
                 f"Immutable variable `{name}` is used outside its defining region!\n"
                 f"variable `{name}` is defined in frame: {self.name_inside_frame[name]}, current frames: {self.frames}."
             )
-        return self.unwrap_value(value)
+        value = self.unwrap_value(value)
+        if self.macro_shape_bindings and isinstance(value, Var):
+            for bindings in reversed(self.macro_shape_bindings):
+                extent = bindings.get(value)
+                if extent is not None:
+                    return extent
+        return value
+
+    def _bind_macro_tensor_shape(self, name: str, annotation: Buffer, buffer: Buffer) -> None:
+        if len(annotation.shape) != len(buffer.shape):
+            return
+        bindings = self.macro_shape_bindings[-1]
+        for symbol, extent in zip(annotation.shape, buffer.shape):
+            if not isinstance(symbol, Var):
+                continue
+            # An annotation's Var need not be the same TIR object as the
+            # corresponding dimension of the caller's buffer.
+            previous = bindings.setdefault(symbol, extent)
+            if not previous.same_as(extent) and not tvm.arith.Analyzer().can_prove_equal(previous, extent):
+                raise ValueError(f"Macro dimension {symbol.name!r} has conflicting extents {previous} and {extent} at argument {name!r}")
 
     def macro_arg(self, name, value):
         annot_value = self.macro_arg_annot.get(name, None)
@@ -931,10 +955,11 @@ class Builder(BaseBuilder):
             raise ValueError(
                 f"To pass as reference, argument `{name}` is expected to be a variable or a buffer region, but got {value}({type(value)})"
             )
-        elif isinstance(value, (PrimExpr, int, float)):
+        if isinstance(annot_value, Buffer) and isinstance(value, Buffer):
+            self._bind_macro_tensor_shape(name, annot_value, value)
+        if isinstance(value, (PrimExpr, int, float)):
             return self.bind(name, value)
-        else:
-            return value
+        return value
 
     def prim_func_arg(self, name, value):
         if isinstance(value, (Buffer, Var)):
@@ -1077,6 +1102,8 @@ def macro(func: Callable[_P, _T] = None) -> Macro[_P, _T]:
     """
     Decorator that converts a Python function into a TileLang macro.
     TileLang macro is very similar to PrimFunc, it can be used in prim_func or another macro.
+    A symbolic variable used directly as a dimension in a tensor parameter annotation
+    is bound to the corresponding extent of the supplied buffer for that call.
     Parameters
     ----------
     func : Callable[_P, _T]
