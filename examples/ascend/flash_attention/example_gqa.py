@@ -113,7 +113,10 @@ if __name__ == "__main__":
     expected = ref_program(Q, K, V, S1=S1, G=G)
     diff = (O.cpu().float() - expected.cpu().float()).abs().max().item()
     rel = diff / expected.cpu().float().abs().max().item()
-    print(f"  rel={rel:.4f} {'PASS' if rel < 0.05 else 'FAIL'}")
+    passed = rel < 0.05
+    print(f"  rel={rel:.4f} {'PASS' if passed else 'FAIL'}")
+    if not passed:
+        raise SystemExit(1)
 
     print("\n--- Performance comparison ---")
     tilelang_ms = run_regression_perf(S1, G, S2, D_val)
