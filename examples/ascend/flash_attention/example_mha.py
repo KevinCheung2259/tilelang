@@ -100,7 +100,10 @@ if __name__ == "__main__":
     expected = ref_program(Q, K, V)
     diff = (O.cpu().float() - expected.cpu()).abs().max().item()
     rel = diff / expected.cpu().abs().max().item()
-    print(f"  rel={rel:.4f} {'PASS' if rel < 0.05 else 'FAIL'}")
+    passed = rel < 0.05
+    print(f"  rel={rel:.4f} {'PASS' if passed else 'FAIL'}")
+    if not passed:
+        raise SystemExit(1)
 
     prof = do_bench(lambda: kernel(Q, K, V), backend="msprof_detail", _n_warmup=30, _n_repeat=500)
     flops = 4.0 * SEQ_LEN * SEQ_LEN * D_val
