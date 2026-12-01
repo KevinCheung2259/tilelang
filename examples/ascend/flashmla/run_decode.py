@@ -8,9 +8,6 @@ from pathlib import Path
 import statistics
 import sys
 
-import torch
-import torch_npu
-
 
 def main():
     parser = argparse.ArgumentParser(__doc__)
@@ -22,6 +19,12 @@ def main():
     parser.add_argument("--repeat", type=int, default=10)
     parser.add_argument("--case", type=int, help="Run only this zero-based case number")
     args = parser.parse_args()
+    if args.mode == "bench" and args.rounds < 1:
+        parser.error("--rounds must be at least 1 in bench mode")
+
+    import torch
+    import torch_npu
+
     sys.path[:0] = [str(args.reference.resolve()), str(args.reference.resolve() / "tests")]
     import lib
     import ref
