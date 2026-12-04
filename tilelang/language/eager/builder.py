@@ -246,6 +246,7 @@ class Builder(BaseBuilder):
         self.name_inside_frame: dict[str, AnyFrame] = {}
         self.macro_arg_annot = {}
         self.macro_shape_bindings: list[dict[Var, PrimExpr]] = []
+        self.prim_func_arg_vars: set[Var] = set()
         self.out_idx = []
         self.out_tensor_cnt = 0
         self.constexpr_var = set()
@@ -930,7 +931,9 @@ class Builder(BaseBuilder):
             return
         bindings = self.macro_shape_bindings[-1]
         for symbol, extent in zip(annotation.shape, buffer.shape):
-            if not isinstance(symbol, Var):
+            # A variable from the caller's signature already has a runtime
+            # source. Macro annotations only supply bindings for new symbols.
+            if not isinstance(symbol, Var) or symbol in self.prim_func_arg_vars:
                 continue
             # An annotation's Var need not be the same TIR object as the
             # corresponding dimension of the caller's buffer.
@@ -969,7 +972,10 @@ class Builder(BaseBuilder):
             # `__tb.arg(...)` call), so diagnostics involving only argument
             # buffers (e.g. T.copy(A, B)) also carry a source location.
             if isinstance(arg, Buffer):
+                self.prim_func_arg_vars.update(dim for dim in (*arg.shape, *arg.strides, arg.elem_offset) if isinstance(dim, Var))
                 self.with_buffer_span(arg)
+            else:
+                self.prim_func_arg_vars.add(arg)
             return arg
         elif value is self.empty:
             raise ValueError(f"Argument `{name}` is not annotated")
@@ -1103,7 +1109,8 @@ def macro(func: Callable[_P, _T] = None) -> Macro[_P, _T]:
     Decorator that converts a Python function into a TileLang macro.
     TileLang macro is very similar to PrimFunc, it can be used in prim_func or another macro.
     A symbolic variable used directly as a dimension in a tensor parameter annotation
-    is bound to the corresponding extent of the supplied buffer for that call.
+    keeps its binding from the caller's PrimFunc signature when available. Otherwise,
+    it is bound to the corresponding extent of the supplied buffer for that call.
     Parameters
     ----------
     func : Callable[_P, _T]

@@ -151,6 +151,55 @@ def test_macro_dynamic_shape_bindings_are_local_to_each_call():
     assert [int(store.value) for store in stores] == [3, 7, 3, 3]
 
 
+@pytest.mark.parametrize("source_of_rows", ["shape", "stride", "scalar"])
+def test_macro_preserves_dynamic_extent_from_prim_func_signature(source_of_rows):
+    rows = T.dynamic("rows")
+    if source_of_rows == "shape":
+        source_type = T.Tensor((rows,), T.int32)
+    elif source_of_rows == "stride":
+        source_type = T.StridedTensor((8,), (rows,), T.int32)
+    else:
+        source_type = rows
+
+    @T.macro
+    def read_rows(buffer: T.Tensor((rows,), T.int32)):
+        return rows
+
+    @T.prim_func
+    def kernel(source: source_type, other: T.Tensor((7,), T.int32), out: T.Tensor((1,), T.int32)):
+        with T.Kernel(1, threads=1):
+            out[0] = read_rows(other)
+
+    stores = []
+    tvm.tirx.stmt_functor.post_order_visit(
+        kernel.body, lambda node: stores.append(node) if isinstance(node, tvm.tirx.BufferStore) else None
+    )
+    [store] = stores
+    assert store.value.same_as(rows)
+
+
+def test_macro_accepts_caller_extents_checked_at_runtime():
+    rows = T.dynamic("rows")
+    other_rows = T.dynamic("other_rows")
+
+    @T.macro
+    def read_rows(source: T.Tensor((rows,), T.int32), other: T.Tensor((rows,), T.int32)):
+        return rows
+
+    @T.prim_func
+    def kernel(source: T.Tensor((rows,), T.int32), other: T.Tensor((other_rows,), T.int32), out: T.Tensor((1,), T.int32)):
+        with T.Kernel(1, threads=1):
+            if source.shape[0] == other.shape[0]:
+                out[0] = read_rows(source, other)
+            else:
+                out[0] = -1
+
+    target = tvm.target.Target({"kind": "cuda", "arch": "sm_80"})
+    with target:
+        artifact = tilelang.lower(kernel, target=target)
+    assert artifact.kernel_source
+
+
 def test_macro_rejects_conflicting_dynamic_shape_bindings():
     extent = T.dynamic("extent")
 
